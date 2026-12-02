@@ -11,7 +11,9 @@ BOOL      g_app_running = FALSE;
 /* currently displayed words and their positions */
 WordEntry* g_displayed[MAX_DISPLAY_COUNT] = {NULL};
 int        g_displayed_count  = 0;
+int        g_word_pos_x[MAX_DISPLAY_COUNT] = {0};
 int        g_word_pos_y[MAX_DISPLAY_COUNT] = {0};
+int        g_word_pos_w[MAX_DISPLAY_COUNT] = {0};
 int        g_word_pos_h[MAX_DISPLAY_COUNT] = {0};
 int        g_hovered_index    = -1;
 BOOL       g_timer_paused     = FALSE;
@@ -25,6 +27,7 @@ static void RegisterClasses(void);
 static BOOL CreateOverlayWindow(void);
 static void RefreshWordDisplay(void);
 static void DoImportWords(HWND hwnd);
+static void SwitchWordBank(HWND hwnd, int bank);
 static void ShowStatsDialog(HWND hwndParent);
 /* ======================================================================== */
 
@@ -70,21 +73,20 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdLine, int nShow) {
         return 1;
     }
 
-    /* Load word list */
+    /* Load the selected word bank (考研 / 四级 / 六级) */
     wchar_t wordPath[MAX_PATH];
-    GetExePath(wordPath, MAX_PATH);
-    wcscat(wordPath, L"\\words.txt");
+    GetWordBankPath(wordPath, MAX_PATH);
     int loaded = LoadWords(wordPath);
     if (loaded == 0) {
-        MessageBoxW(NULL, L"未找到词库文件 words.txt\n\n"
-                    L"请将 words.txt 放在程序同目录下。",
-                    APP_TITLE, MB_ICONERROR);
+        wchar_t msg[256];
+        _snwprintf(msg, 256, L"未找到%s词库。\n\n请将 kaoyan.txt、cet4.txt、cet6.txt 放在程序同目录下。",
+                   WordBankTitle());
+        MessageBoxW(NULL, msg, APP_TITLE, MB_ICONERROR);
     }
 
-    /* Load progress from exe directory */
+    /* Learning progress is stored separately for each bank */
     wchar_t progPath[MAX_PATH];
-    GetExePath(progPath, MAX_PATH);
-    wcscat(progPath, L"\\progress.dat");
+    GetProgressPath(progPath, MAX_PATH);
     LoadProgress(progPath);
 
     /* Create overlay window (desktop-embedded word display) */
@@ -108,8 +110,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdLine, int nShow) {
 
     /* Diagnostics: show word count */
     if (g_word_count == 0) {
-        MessageBoxW(NULL, L"未能加载任何单词，请检查 words.txt。"
-                    L"\n程序将继续运行，您可以通过托盘菜单导入词库。",
+        MessageBoxW(NULL, L"未能加载任何单词，请检查当前词库文件。"
+                    L"\n程序将继续运行，您可以通过托盘菜单切换或导入词库。",
                     APP_TITLE, MB_ICONWARNING);
     }
 
@@ -234,6 +236,49 @@ static void RefreshWordDisplay(void) {
     }
 }
 
+/* Switch among 考研 / 四级 / 六级. Progress for each bank is saved separately. */
+static void SwitchWordBank(HWND hwnd, int bank) {
+    if (bank < 0 || bank > 2 || bank == g_word_bank) return;
+
+    if (g_word_count > 0) {
+        wchar_t famPath[MAX_PATH];
+        GetFamiliarPath(famPath, MAX_PATH);
+        SaveFamiliarWords(famPath);
+        SaveProgressDefault();
+    }
+
+    g_word_bank = bank;
+    SaveSettings();
+    CloseWordManagerDialog();
+
+    for (int i = 0; i < MAX_DISPLAY_COUNT; i++) g_displayed[i] = NULL;
+    g_displayed_count = 0;
+    g_hovered_index = -1;
+    if (g_timer_paused) {
+        g_timer_paused = FALSE;
+        KillTimer(hwnd, ID_TIMER_REFRESH);
+        SetTimer(hwnd, ID_TIMER_REFRESH, g_refresh_sec * 1000, NULL);
+    }
+
+    wchar_t wordPath[MAX_PATH];
+    GetWordBankPath(wordPath, MAX_PATH);
+    int loaded = LoadWords(wordPath);
+
+    wchar_t progPath[MAX_PATH];
+    GetProgressPath(progPath, MAX_PATH);
+    LoadProgress(progPath);
+
+    if (g_hWndWord) {
+        PositionOverlayWindow(g_hWndWord);
+        RefreshWordDisplay();
+    }
+    UpdateTrayStats();
+
+    if (loaded == 0) {
+        MessageBoxW(hwnd, L"这个词库没有加载到单词。", APP_TITLE, MB_ICONWARNING);
+    }
+}
+
 /* ========================================================================
  * Word import dialog (open file → parse → add to word list)
  * ======================================================================== */
@@ -259,10 +304,9 @@ static void DoImportWords(HWND hwnd) {
         return;
     }
 
-    /* Open words.txt for appending */
+    /* Append into the bank that is currently selected */
     wchar_t wordPath[MAX_PATH];
-    GetExePath(wordPath, MAX_PATH);
-    wcscat(wordPath, L"\\words.txt");
+    GetWordBankPath(wordPath, MAX_PATH);
     FILE* fWord = _wfopen(wordPath, L"a, ccs=UTF-8");
     if (!fWord) {
         fclose(fImport);
@@ -354,14 +398,16 @@ static void ShowStatsDialog(HWND hwndParent) {
         if (p->next_review > 0 && p->next_review <= today) due_today++;
     }
 
-    wchar_t msg[256];
-    _snwprintf(msg, 256,
+    wchar_t msg[320];
+    _snwprintf(msg, 320,
                L"📊 学习统计\n\n"
+               L"当前词库: %s\n"
                L"词库总数: %d\n"
                L"已学单词: %d (%.1f%%)\n"
                L"新词待学: %d\n"
                L"今日待复习: %d\n\n"
                L"艾宾浩斯复习周期: 1天 → 2天 → 4天 → 7天 → 15天 → 30天",
+               WordBankTitle(),
                total, seen, total > 0 ? (float)seen/total*100 : 0,
                new_words, due_today);
     MessageBoxW(hwndParent, msg, L"桌面单词 - 统计", MB_ICONINFORMATION);
@@ -430,6 +476,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     UpdateTrayStats();
                     break;
 
+                case ID_TRAY_BANK_KY:
+                    SwitchWordBank(hwnd, 0);
+                    break;
+
+                case ID_TRAY_BANK_CET4:
+                    SwitchWordBank(hwnd, 1);
+                    break;
+
+                case ID_TRAY_BANK_CET6:
+                    SwitchWordBank(hwnd, 2);
+                    break;
+
                 case ID_TRAY_STATS:
                     ShowStatsDialog(hwnd);
                     break;
@@ -487,6 +545,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
  * Word overlay Window Procedure (desktop-embedded display)
  * ======================================================================== */
 
+static int HitDisplayedWord(int mx, int my) {
+    for (int i = 0; i < g_displayed_count; i++) {
+        if (mx >= g_word_pos_x[i] && mx <= g_word_pos_x[i] + g_word_pos_w[i] &&
+            my >= g_word_pos_y[i] && my <= g_word_pos_y[i] + g_word_pos_h[i]) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static BOOL  g_drag_pending = FALSE;
+static BOOL  g_dragging = FALSE;
+static POINT g_drag_cursor;
+static POINT g_drag_origin;
+
 LRESULT CALLBACK WordWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_PAINT: {
@@ -508,14 +581,35 @@ LRESULT CALLBACK WordWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
 
+        case WM_LBUTTONDOWN: {
+            SetCapture(hwnd);
+            g_drag_pending = TRUE;
+            g_dragging = FALSE;
+            GetCursorPos(&g_drag_cursor);
+            RECT wr;
+            GetWindowRect(hwnd, &wr);
+            g_drag_origin.x = wr.left;
+            g_drag_origin.y = wr.top;
+            return 0;
+        }
+
+        case WM_LBUTTONUP:
+            if (g_drag_pending) {
+                ReleaseCapture();
+                g_drag_pending = FALSE;
+                if (g_dragging) {
+                    g_dragging = FALSE;
+                    SaveSettings();
+                }
+            }
+            return 0;
+
         case WM_LBUTTONDBLCLK: {
             /* User double-clicked a word → mark as familiar */
+            int mx = GET_X_LPARAM(lp);
             int my = GET_Y_LPARAM(lp);
-
-            /* Find which word was clicked */
-            for (int i = 0; i < g_displayed_count; i++) {
-                if (my >= g_word_pos_y[i] &&
-                    my <= g_word_pos_y[i] + g_word_pos_h[i]) {
+            int i = HitDisplayedWord(mx, my);
+            if (i >= 0) {
                     WordEntry* entry = g_displayed[i];
                     if (entry && !entry->prog.familiar) {
                         entry->prog.familiar = TRUE;
@@ -539,19 +633,16 @@ LRESULT CALLBACK WordWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                             RefreshWordDisplay();
                         }
                     }
-                    break;
-                }
             }
             return 0;
         }
 
         case WM_RBUTTONUP: {
             /* Right-click: show context menu with "标记熟悉" option */
+            int mx = GET_X_LPARAM(lp);
             int my = GET_Y_LPARAM(lp);
-
-            for (int i = 0; i < g_displayed_count; i++) {
-                if (my >= g_word_pos_y[i] &&
-                    my <= g_word_pos_y[i] + g_word_pos_h[i]) {
+            int i = HitDisplayedWord(mx, my);
+            if (i >= 0) {
                     WordEntry* entry = g_displayed[i];
                     if (entry && !entry->prog.familiar) {
                         HMENU hMenu = CreatePopupMenu();
@@ -587,24 +678,37 @@ LRESULT CALLBACK WordWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         }
                         DestroyMenu(hMenu);
                     }
-                    break;
-                }
             }
             return 0;
         }
 
         case WM_MOUSEMOVE: {
-            int my = GET_Y_LPARAM(lp);
-            int new_hover = -1;
-
-            /* Find which word the mouse is over */
-            for (int i = 0; i < g_displayed_count; i++) {
-                if (my >= g_word_pos_y[i] &&
-                    my <= g_word_pos_y[i] + g_word_pos_h[i]) {
-                    new_hover = i;
-                    break;
+            if (g_drag_pending && (wp & MK_LBUTTON)) {
+                POINT pt;
+                GetCursorPos(&pt);
+                int dx = pt.x - g_drag_cursor.x;
+                int dy = pt.y - g_drag_cursor.y;
+                if (!g_dragging && (abs(dx) > 4 || abs(dy) > 4))
+                    g_dragging = TRUE;
+                if (g_dragging) {
+                    RECT wr;
+                    GetWindowRect(hwnd, &wr);
+                    int nx = g_drag_origin.x + dx;
+                    int ny = g_drag_origin.y + dy;
+                    ClampOverlayPos(&nx, &ny, wr.right - wr.left, wr.bottom - wr.top);
+                    SetWindowPos(hwnd, NULL, nx, ny, 0, 0,
+                                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    g_overlay_custom = TRUE;
+                    g_overlay_x = nx;
+                    g_overlay_y = ny;
+                    SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_SIZEALL));
+                    return 0;
                 }
             }
+
+            int mx = GET_X_LPARAM(lp);
+            int my = GET_Y_LPARAM(lp);
+            int new_hover = HitDisplayedWord(mx, my);
 
             if (new_hover != g_hovered_index) {
                 g_hovered_index = new_hover;

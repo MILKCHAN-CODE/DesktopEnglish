@@ -4,16 +4,21 @@
 /* Default settings */
 int     g_refresh_sec   = 30;
 int     g_display_count = 2;
+int     g_column_count  = 2;
 int     g_font_large    = 36;
 int     g_font_small    = 16;
 BOOL    g_auto_start    = FALSE;
 BOOL    g_hover_pause   = TRUE;
 int     g_bg_type       = BG_TRANSPARENT;
 wchar_t g_bg_path[MAX_PATH] = {0};
+int     g_word_bank     = 0;   /* 0=考研 1=四级 2=六级 */
+BOOL    g_overlay_custom = FALSE;
+int     g_overlay_x     = 0;
+int     g_overlay_y     = 0;
 
 /* settings dialog handles */
 static HWND g_hDlg = NULL;
-static HWND g_hEdtRefresh = NULL, g_hEdtCount = NULL;
+static HWND g_hEdtRefresh = NULL, g_hEdtCount = NULL, g_hEdtColumns = NULL;
 static HWND g_hEdtFontLarge = NULL, g_hEdtFontSmall = NULL;
 
 void LoadSettings(void) {
@@ -23,14 +28,22 @@ void LoadSettings(void) {
 
     g_refresh_sec   = GetPrivateProfileIntW(L"General", L"RefreshSec", 30, iniPath);
     g_display_count = GetPrivateProfileIntW(L"General", L"DisplayCount", 2, iniPath);
+    g_column_count  = GetPrivateProfileIntW(L"General", L"ColumnCount", 2, iniPath);
     g_font_large    = GetPrivateProfileIntW(L"General", L"FontLarge", 36, iniPath);
     g_font_small    = GetPrivateProfileIntW(L"General", L"FontSmall", 16, iniPath);
     g_hover_pause   = GetPrivateProfileIntW(L"General", L"HoverPause", 1, iniPath);
+    g_word_bank     = GetPrivateProfileIntW(L"General", L"WordBank", 0, iniPath);
+    if (g_word_bank < 0 || g_word_bank > 2) g_word_bank = 0;
+    g_overlay_custom = GetPrivateProfileIntW(L"Position", L"Custom", 0, iniPath);
+    g_overlay_x = GetPrivateProfileIntW(L"Position", L"X", 0, iniPath);
+    g_overlay_y = GetPrivateProfileIntW(L"Position", L"Y", 0, iniPath);
 
     if (g_refresh_sec < 5)   g_refresh_sec = 5;
     if (g_refresh_sec > 600) g_refresh_sec = 600;
     if (g_display_count < 1)  g_display_count = 1;
     if (g_display_count > MAX_DISPLAY_COUNT) g_display_count = MAX_DISPLAY_COUNT;
+    if (g_column_count < 1) g_column_count = 1;
+    if (g_column_count > 4) g_column_count = 4;
     if (g_font_large < 16)    g_font_large = 16;
     if (g_font_large > 72)    g_font_large = 72;
     if (g_font_small < 10)    g_font_small = 10;
@@ -61,12 +74,22 @@ void SaveSettings(void) {
     WritePrivateProfileStringW(L"General", L"RefreshSec", buf, iniPath);
     _snwprintf(buf, 32, L"%d", g_display_count);
     WritePrivateProfileStringW(L"General", L"DisplayCount", buf, iniPath);
+    _snwprintf(buf, 32, L"%d", g_column_count);
+    WritePrivateProfileStringW(L"General", L"ColumnCount", buf, iniPath);
     _snwprintf(buf, 32, L"%d", g_font_large);
     WritePrivateProfileStringW(L"General", L"FontLarge", buf, iniPath);
     _snwprintf(buf, 32, L"%d", g_font_small);
     WritePrivateProfileStringW(L"General", L"FontSmall", buf, iniPath);
     _snwprintf(buf, 32, L"%d", g_hover_pause);
     WritePrivateProfileStringW(L"General", L"HoverPause", buf, iniPath);
+    _snwprintf(buf, 32, L"%d", g_word_bank);
+    WritePrivateProfileStringW(L"General", L"WordBank", buf, iniPath);
+    _snwprintf(buf, 32, L"%d", g_overlay_custom ? 1 : 0);
+    WritePrivateProfileStringW(L"Position", L"Custom", buf, iniPath);
+    _snwprintf(buf, 32, L"%d", g_overlay_x);
+    WritePrivateProfileStringW(L"Position", L"X", buf, iniPath);
+    _snwprintf(buf, 32, L"%d", g_overlay_y);
+    WritePrivateProfileStringW(L"Position", L"Y", buf, iniPath);
 
     _snwprintf(buf, 32, L"%d", g_bg_type);
     WritePrivateProfileStringW(L"Background", L"Type", buf, iniPath);
@@ -96,7 +119,7 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
             /* --- Word settings --- */
             CreateWindowW(L"BUTTON", L"单词设置", WS_CHILD|WS_VISIBLE|BS_GROUPBOX,
-                          10, y, 260, 165, hwnd, NULL, hi, NULL);
+                          10, y, 260, 203, hwnd, NULL, hi, NULL);
             y += 18;
 
             CreateWindowW(L"STATIC", L"刷新间隔(秒):", WS_CHILD|WS_VISIBLE,
@@ -109,6 +132,12 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                           LX, y+4, LW, 18, hwnd, NULL, hi, NULL);
             g_hEdtCount = CreateWindowW(L"EDIT", L"", WS_CHILD|WS_VISIBLE|WS_BORDER|ES_NUMBER,
                            IX, y, IW, 22, hwnd, (HMENU)102, hi, NULL);
+
+            y += RH;
+            CreateWindowW(L"STATIC", L"显示列数(1-4):", WS_CHILD|WS_VISIBLE,
+                          LX, y+4, LW, 18, hwnd, NULL, hi, NULL);
+            g_hEdtColumns = CreateWindowW(L"EDIT", L"", WS_CHILD|WS_VISIBLE|WS_BORDER|ES_NUMBER,
+                           IX, y, IW, 22, hwnd, (HMENU)109, hi, NULL);
 
             y += RH;
             CreateWindowW(L"STATIC", L"大字字号:", WS_CHILD|WS_VISIBLE,
@@ -173,6 +202,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             SetWindowTextW(g_hEdtRefresh, buf);
             _snwprintf(buf, 16, L"%d", g_display_count);
             SetWindowTextW(g_hEdtCount, buf);
+            _snwprintf(buf, 16, L"%d", g_column_count);
+            SetWindowTextW(g_hEdtColumns, buf);
             _snwprintf(buf, 16, L"%d", g_font_large);
             SetWindowTextW(g_hEdtFontLarge, buf);
             _snwprintf(buf, 16, L"%d", g_font_small);
@@ -211,6 +242,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 g_refresh_sec = _wtoi(buf);
                 GetWindowTextW(g_hEdtCount, buf, 16);
                 g_display_count = _wtoi(buf);
+                GetWindowTextW(g_hEdtColumns, buf, 16);
+                g_column_count = _wtoi(buf);
                 GetWindowTextW(g_hEdtFontLarge, buf, 16);
                 g_font_large = _wtoi(buf);
                 GetWindowTextW(g_hEdtFontSmall, buf, 16);
@@ -219,6 +252,8 @@ static LRESULT CALLBACK SettingsWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 if (g_refresh_sec < 5) g_refresh_sec = 5;
                 if (g_display_count < 1) g_display_count = 1;
                 if (g_display_count > MAX_DISPLAY_COUNT) g_display_count = MAX_DISPLAY_COUNT;
+                if (g_column_count < 1) g_column_count = 1;
+                if (g_column_count > 4) g_column_count = 4;
                 if (g_font_large < 16) g_font_large = 16;
                 if (g_font_small < 10) g_font_small = 10;
 
@@ -287,7 +322,7 @@ void ShowSettingsDialog(HWND hwndParent) {
     g_hDlg = CreateWindowW(L"DesktopWordSettings", L"桌面单词 - 设置",
                            WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
                            CW_USEDEFAULT, CW_USEDEFAULT,
-                           290, 480, hwndParent, NULL, g_hInst, NULL);
+                           290, 520, hwndParent, NULL, g_hInst, NULL);
     ShowWindow(g_hDlg, SW_SHOW);
     SetForegroundWindow(g_hDlg);
 }

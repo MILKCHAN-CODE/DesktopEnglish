@@ -31,16 +31,47 @@ static int ParseWordLine(wchar_t* line, WordDef* def) {
     return 1;
 }
 
-int LoadWords(const wchar_t* path) {
-    /* Count lines first */
-    FILE* f = _wfopen(path, L"r, ccs=UTF-8");
-    if (!f) {
-        /* try relative path from exe */
-        wchar_t altPath[MAX_PATH];
-        GetExePath(altPath, MAX_PATH);
-        wcscat(altPath, L"\\words.txt");
-        f = _wfopen(altPath, L"r, ccs=UTF-8");
+static const wchar_t* BankStem(void) {
+    switch (g_word_bank) {
+        case 1: return L"cet4";
+        case 2: return L"cet6";
+        default: return L"kaoyan";
     }
+}
+
+const wchar_t* WordBankTitle(void) {
+    switch (g_word_bank) {
+        case 1: return L"英语四级";
+        case 2: return L"英语六级";
+        default: return L"考研";
+    }
+}
+
+void GetWordBankPath(wchar_t* buf, int buflen) {
+    (void)buflen;
+    GetExePath(buf, buflen);
+    wcscat(buf, L"\\");
+    wcscat(buf, BankStem());
+    wcscat(buf, L".txt");
+}
+
+void GetProgressPath(wchar_t* buf, int buflen) {
+    (void)buflen;
+    GetExePath(buf, buflen);
+    wcscat(buf, L"\\progress_");
+    wcscat(buf, BankStem());
+    wcscat(buf, L".dat");
+}
+
+int LoadWords(const wchar_t* path) {
+    if (g_words) {
+        free(g_words);
+        g_words = NULL;
+        g_word_count = 0;
+        g_word_capacity = 0;
+    }
+
+    FILE* f = _wfopen(path, L"r, ccs=UTF-8");
     if (!f) return 0;
 
     /* Allocate initial capacity */
@@ -145,8 +176,7 @@ int SaveProgress(const wchar_t* path) {
 /* Save to exe directory (alongside words.txt) — no directory creation needed */
 void SaveProgressDefault(void) {
     wchar_t progPath[MAX_PATH];
-    GetExePath(progPath, MAX_PATH);
-    wcscat(progPath, L"\\progress.dat");
+    GetProgressPath(progPath, MAX_PATH);
     SaveProgress(progPath);
 }
 
@@ -156,7 +186,10 @@ void SaveProgressDefault(void) {
 /* Get familiar.dat path alongside exe */
 void GetFamiliarPath(wchar_t* buf, int buflen) {
     GetExePath(buf, buflen);
-    wcscat(buf, L"\\familiar.dat");
+    wcscat(buf, L"\\familiar_");
+    wcscat(buf, BankStem());
+    wcscat(buf, L".dat");
+    (void)buflen;
 }
 
 /* Rewrite entire familiar.dat with all currently-familiar words (UTF-8) */

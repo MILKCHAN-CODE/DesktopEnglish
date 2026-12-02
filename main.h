@@ -27,12 +27,15 @@
 #define ID_TRAY_AUTOSTART 1005
 #define ID_TRAY_EXIT      1006
 #define ID_TRAY_WORDMGR   1007
+#define ID_TRAY_BANK_KY   1008
+#define ID_TRAY_BANK_CET4 1009
+#define ID_TRAY_BANK_CET6 1010
 
 #define ID_TIMER_REFRESH  2001
 #define ID_TIMER_DETECT   2002
 #define ID_TIMER_BOTTOM   2003
 
-#define MAX_WORDS         2000
+#define MAX_WORDS         10000
 #define MAX_DISPLAY_COUNT 20
 #define MAX_WORD_LEN      64
 #define MAX_PHONETIC_LEN  64
@@ -82,7 +85,9 @@ extern int         g_word_capacity;
 /* currently displayed word positions (for click hit-testing) */
 extern WordEntry*  g_displayed[MAX_DISPLAY_COUNT];
 extern int         g_displayed_count;
+extern int         g_word_pos_x[MAX_DISPLAY_COUNT];
 extern int         g_word_pos_y[MAX_DISPLAY_COUNT];
+extern int         g_word_pos_w[MAX_DISPLAY_COUNT];
 extern int         g_word_pos_h[MAX_DISPLAY_COUNT];
 extern int         g_hovered_index;    /* -1=none, 0..MAX_DISPLAY_COUNT-1=word index being hovered */
 extern BOOL        g_timer_paused;     /* TRUE if refresh timer is paused by hover */
@@ -90,12 +95,17 @@ extern BOOL        g_timer_paused;     /* TRUE if refresh timer is paused by hov
 /* settings */
 extern int  g_refresh_sec;      /* word refresh interval */
 extern int  g_display_count;    /* 1..MAX_DISPLAY_COUNT words at a time */
+extern int  g_column_count;     /* 1..4 columns */
 extern int  g_font_large;       /* large font size (word) */
 extern int  g_font_small;       /* small font size (phonetic/trans) */
 extern BOOL g_auto_start;
 extern BOOL g_hover_pause;      /* TRUE=hover pauses timer (default) */
 extern int  g_bg_type;          /* 0=transparent, 1=image */
 extern wchar_t g_bg_path[MAX_PATH];  /* image file path */
+extern int  g_word_bank;        /* 0=考研 1=四级 2=六级 */
+extern BOOL g_overlay_custom;   /* TRUE once the user has dragged the overlay */
+extern int  g_overlay_x;
+extern int  g_overlay_y;
 extern HWND g_hWndWordMgr;      /* word manager dialog handle (singleton) */
 
 /* background types */
@@ -116,6 +126,9 @@ int     SaveFamiliarWords(const wchar_t* path);
 int     AppendFamiliarWord(const wchar_t* path, const wchar_t* word);
 int     LoadFamiliarWords(const wchar_t* path);
 void    GetFamiliarPath(wchar_t* buf, int buflen);
+void    GetWordBankPath(wchar_t* buf, int buflen);
+void    GetProgressPath(wchar_t* buf, int buflen);
+const wchar_t* WordBankTitle(void);
 
 /* scheduler.c */
 int     PickWords(WordEntry** selected, int max_count);
@@ -124,6 +137,7 @@ void    UpdateWordProgress(WordEntry* entry);
 /* desktop_embed.c */
 void    KeepWindowAtBottom(HWND hwnd);
 void    PositionOverlayWindow(HWND hwnd);
+void    ClampOverlayPos(int* x, int* y, int w, int h);
 BOOL    IsDesktopVisible(void);
 
 /* render.c */
@@ -144,6 +158,7 @@ void    ShowSettingsDialog(HWND hwndParent);
 
 /* word_bank.c */
 void    ShowWordManagerDialog(HWND hwndParent);
+void    CloseWordManagerDialog(void);
 
 /* bg_image.cpp (C++ with extern "C") */
 BOOL    BgInitGdiPlus(void);

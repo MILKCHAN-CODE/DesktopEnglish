@@ -3,8 +3,8 @@ build/
 DesktopWord.exe
 
 # Runtime generated files
-progress.dat
-familiar.dat
+progress*.dat
+familiar*.dat
 
 # Editor / IDE
 .vscode/

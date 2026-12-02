@@ -35,6 +35,50 @@ static void FixupAlpha(BYTE* bits, int w, int h,
     }
 }
 
+static const UINT kWrapFmt = DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX;
+
+static int MeasureWrapped(HDC hdc, const wchar_t* text, int width) {
+    RECT rc = {0, 0, width, 0};
+    DrawTextW(hdc, text, -1, &rc, kWrapFmt | DT_CALCRECT);
+    int th = rc.bottom - rc.top;
+    /* Extra pixels so the shadow and the last row of glyphs are not clipped. */
+    return (th > 0 ? th : 1) + 4;
+}
+
+/* Work area of the monitor this window is on, not the primary screen. */
+static void MonitorWorkArea(HWND hwnd, RECT* work) {
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        *work = mi.rcWork;
+        return;
+    }
+    work->left = 0;
+    work->top = 0;
+    work->right = GetSystemMetrics(SM_CXSCREEN);
+    work->bottom = GetSystemMetrics(SM_CYSCREEN);
+}
+
+/* Left-aligned wrapped text plus a 1px shadow. Returns the text height. */
+static int DrawWrappedText(HDC hdc, const wchar_t* text, int x, int y, int width,
+                           int height, COLORREF shadow, COLORREF main) {
+    RECT draw = {x, y, x + width, y + height};
+    static const int dx[4] = {-1, 1, -1, 1};
+    static const int dy[4] = {-1, -1, 1, 1};
+
+    SetTextColor(hdc, shadow);
+    for (int i = 0; i < 4; i++) {
+        RECT s = draw;
+        OffsetRect(&s, dx[i], dy[i]);
+        DrawTextW(hdc, text, -1, &s, kWrapFmt);
+    }
+
+    SetTextColor(hdc, main);
+    DrawTextW(hdc, text, -1, &draw, kWrapFmt);
+    return height;
+}
+
 void RenderWordWindow(HWND hwnd, WordEntry** entries, int count)
 {
     if (count <= 0) return;
@@ -55,8 +99,115 @@ void RenderWordWindow(HWND hwnd, WordEntry** entries, int count)
         bg_r = bg_g = bg_b = 0; bg_a = 0;
     }
 
-    /* Create 32-bit DIB */
+    int padX = 14;
+    int padY = 12;
+    int colGap = 20;
+    int textW = 300;
+    int cols = g_column_count;
+    if (cols < 1) cols = 1;
+    if (cols > 4) cols = 4;
+
     HDC hdcScreen = GetDC(NULL);
+
+    /* Shadow / main text colors */
+    COLORREF clrShadow = RGB(10, 10, 10);
+    COLORREF clrMain   = RGB(255, 255, 255);
+
+    int wordH[MAX_DISPLAY_COUNT];
+    int subH[MAX_DISPLAY_COUNT];
+    wchar_t subBuf[MAX_DISPLAY_COUNT][256];
+    int n = count;
+    if (n > MAX_DISPLAY_COUNT) n = MAX_DISPLAY_COUNT;
+
+    /* Measure wrapped lines before choosing the window height. */
+    for (int i = 0; i < n; i++) {
+        WordDef* d = &entries[i]->def;
+        int wf_size = (i == g_hovered_index) ? g_font_large + 8 : g_font_large;
+
+        if (d->phonetic[0] && d->translation[0])
+            _snwprintf(subBuf[i], 256, L"%s\n%s", d->phonetic, d->translation);
+        else if (d->phonetic[0])
+            _snwprintf(subBuf[i], 256, L"%s", d->phonetic);
+        else
+            _snwprintf(subBuf[i], 256, L"%s", d->translation);
+
+        HFONT hFontWord = CreateFontW(
+            wf_size, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        HFONT hOld = (HFONT)SelectObject(hdcScreen, hFontWord);
+        wordH[i] = MeasureWrapped(hdcScreen, d->word, textW);
+        SelectObject(hdcScreen, hOld);
+        DeleteObject(hFontWord);
+
+        HFONT hFontSub = CreateFontW(
+            g_font_small, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+        hOld = (HFONT)SelectObject(hdcScreen, hFontSub);
+        subH[i] = MeasureWrapped(hdcScreen, subBuf[i], textW);
+        SelectObject(hdcScreen, hOld);
+        DeleteObject(hFontSub);
+    }
+
+    if (cols > n) cols = n;
+    int rows = (n + cols - 1) / cols;
+    int itemX[MAX_DISPLAY_COUNT];
+    int itemY[MAX_DISPLAY_COUNT];
+    int colBottom[4] = {padY, padY, padY, padY};
+
+    /* Fill the first column top to bottom, then the next column. */
+    for (int i = 0; i < n; i++) {
+        int col = i / rows;
+        if (col >= cols) col = cols - 1;
+        itemX[i] = padX + col * (textW + colGap);
+        itemY[i] = colBottom[col];
+        colBottom[col] += wordH[i] + 4 + subH[i] + 8;
+    }
+
+    int needW = padX + cols * textW + (cols - 1) * colGap + padX;
+    int needH = padY;
+    for (int c = 0; c < cols; c++) {
+        if (colBottom[c] > needH) needH = colBottom[c];
+    }
+    needH += 8;
+
+    RECT work;
+    MonitorWorkArea(hwnd, &work);
+    int maxW = work.right - work.left - 8;
+    int maxH = work.bottom - work.top - 8;
+    if (maxW < textW + padX * 2) maxW = textW + padX * 2;
+    if (maxH < 80) maxH = 80;
+    if (needW > maxW) needW = maxW;
+    if (needH > maxH) needH = maxH;
+    if (needH < 80) needH = 80;
+
+    RECT wr;
+    GetWindowRect(hwnd, &wr);
+    /* Keep the right edge in place so extra columns grow to the left. */
+    int nx = wr.right - needW;
+    int ny = wr.top;
+    if (ny + needH > work.bottom - 4) ny = work.bottom - 4 - needH;
+    if (ny < work.top + 4) ny = work.top + 4;
+    if (nx + needW > work.right - 4) nx = work.right - 4 - needW;
+    if (nx < work.left + 4) nx = work.left + 4;
+
+    if (nx != wr.left || ny != wr.top ||
+        (wr.right - wr.left) != needW || (wr.bottom - wr.top) != needH) {
+        SetWindowPos(hwnd, NULL, nx, ny, needW, needH,
+                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+        w = needW;
+        h = needH;
+        if (g_overlay_custom) {
+            g_overlay_x = nx;
+            g_overlay_y = ny;
+        }
+    } else {
+        w = needW;
+        h = needH;
+    }
+
+    /* Create 32-bit DIB at the final size */
     BITMAPINFO bmi = {0};
     bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth       = w;
@@ -71,102 +222,51 @@ void RenderWordWindow(HWND hwnd, WordEntry** entries, int count)
                                     (void**)&pBits, NULL, 0);
     HBITMAP hbmOld = (HBITMAP)SelectObject(hdcMem, hbm);
 
-    /* Fill background */
     if (g_bg_type == BG_IMAGE && BgIsLoaded()) {
-        /* Render the background image into the DIB */
         BgRenderToBits(pBits, w, h);
-        bg_r = pBits[0]; /* sample first pixel for fixup reference */
+        bg_r = pBits[0];
         bg_g = pBits[1];
         bg_b = pBits[2];
         bg_a = pBits[3];
     } else {
-        /* Transparent: fill with zeros */
         FillRectBGRA(pBits, w, h, bg_r, bg_g, bg_b, bg_a);
     }
 
-    /* === Draw text with GDI === */
     SetBkMode(hdcMem, TRANSPARENT);
 
-    int padding = 20;
-    int y_pos = padding;
-
-    /* Shadow / main text colors */
-    COLORREF clrShadow = RGB(10, 10, 10);
-    COLORREF clrMain   = RGB(255, 255, 255);
-
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < n; i++) {
         WordDef* d = &entries[i]->def;
-
-        /* Only enlarge the English word itself when hovered;
-           phonetic/translation stay at normal size and are not interactive. */
         int wf_size = (i == g_hovered_index) ? g_font_large + 8 : g_font_large;
-        int sf_size = g_font_small;
-        int textH = wf_size + 12;
-        int subH  = sf_size * 2 + 10;
+        int x_pos = itemX[i];
+        int y_pos = itemY[i];
 
         /* Store position for click/hover hit-testing — word body only */
+        g_word_pos_x[i] = x_pos;
         g_word_pos_y[i] = y_pos;
-        g_word_pos_h[i] = textH;
+        g_word_pos_w[i] = textW;
+        g_word_pos_h[i] = wordH[i];
 
-        /* --- Large font: English word --- */
         HFONT hFontWord = CreateFontW(
             wf_size, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
         HFONT hOldFont = (HFONT)SelectObject(hdcMem, hFontWord);
-
-        /* Draw shadow (4 directions, 1px offset) for readability on any bg */
-        SetTextColor(hdcMem, clrShadow);
-        RECT rcT = {padding-1, y_pos-1, w-padding, y_pos+textH};
-        DrawTextW(hdcMem, d->word, -1, &rcT, DT_LEFT|DT_TOP|DT_NOCLIP);
-        rcT.left = padding+1; rcT.top = y_pos-1;
-        DrawTextW(hdcMem, d->word, -1, &rcT, DT_LEFT|DT_TOP|DT_NOCLIP);
-        rcT.left = padding-1; rcT.top = y_pos+1;
-        DrawTextW(hdcMem, d->word, -1, &rcT, DT_LEFT|DT_TOP|DT_NOCLIP);
-        rcT.left = padding+1;
-        DrawTextW(hdcMem, d->word, -1, &rcT, DT_LEFT|DT_TOP|DT_NOCLIP);
-
-        /* Draw main text (white) */
-        SetTextColor(hdcMem, clrMain);
-        rcT.left = padding; rcT.top = y_pos;
-        DrawTextW(hdcMem, d->word, -1, &rcT, DT_LEFT|DT_TOP|DT_NOCLIP);
-
+        DrawWrappedText(hdcMem, d->word, x_pos, y_pos, textW, wordH[i],
+                        clrShadow, clrMain);
         SelectObject(hdcMem, hOldFont);
         DeleteObject(hFontWord);
 
-        y_pos += textH;
+        y_pos += wordH[i] + 4;
 
-        /* --- Small font: phonetic + translation --- */
         HFONT hFontSub = CreateFontW(
-            sf_size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            g_font_small, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
             CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-
         hOldFont = (HFONT)SelectObject(hdcMem, hFontSub);
-
-        wchar_t subBuf[256];
-        _snwprintf(subBuf, 256, L"%s  %s", d->phonetic, d->translation);
-
-        /* Shadow for sub text */
-        SetTextColor(hdcMem, clrShadow);
-        RECT rcSub = {padding-1, y_pos-1, w-padding, y_pos+subH};
-        DrawTextW(hdcMem, subBuf, -1, &rcSub, DT_LEFT|DT_TOP|DT_NOCLIP);
-        rcSub.left = padding+1; rcSub.top = y_pos-1;
-        DrawTextW(hdcMem, subBuf, -1, &rcSub, DT_LEFT|DT_TOP|DT_NOCLIP);
-        rcSub.left = padding-1; rcSub.top = y_pos+1;
-        DrawTextW(hdcMem, subBuf, -1, &rcSub, DT_LEFT|DT_TOP|DT_NOCLIP);
-        rcSub.left = padding+1;
-        DrawTextW(hdcMem, subBuf, -1, &rcSub, DT_LEFT|DT_TOP|DT_NOCLIP);
-
-        /* Main sub text */
-        SetTextColor(hdcMem, clrMain);
-        rcSub.left = padding; rcSub.top = y_pos;
-        DrawTextW(hdcMem, subBuf, -1, &rcSub, DT_LEFT|DT_TOP|DT_NOCLIP);
-
+        DrawWrappedText(hdcMem, subBuf[i], x_pos, y_pos, textW, subH[i],
+                        clrShadow, clrMain);
         SelectObject(hdcMem, hOldFont);
         DeleteObject(hFontSub);
-
-        y_pos += subH;
     }
 
     /* Fix alpha channel after GDI drawing */

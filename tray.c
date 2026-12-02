@@ -31,6 +31,16 @@ void ShowTrayContextMenu(HWND hwnd, LPARAM lParam) {
 
     AppendMenuW(g_hTrayMenu, MF_STRING, ID_TRAY_SHOW, L"显示/隐藏单词");
     AppendMenuW(g_hTrayMenu, MF_SEPARATOR, 0, NULL);
+
+    HMENU bankMenu = CreatePopupMenu();
+    AppendMenuW(bankMenu, MF_STRING | (g_word_bank == 0 ? MF_CHECKED : 0),
+                ID_TRAY_BANK_KY, L"考研（已去掉简单词）");
+    AppendMenuW(bankMenu, MF_STRING | (g_word_bank == 1 ? MF_CHECKED : 0),
+                ID_TRAY_BANK_CET4, L"英语四级");
+    AppendMenuW(bankMenu, MF_STRING | (g_word_bank == 2 ? MF_CHECKED : 0),
+                ID_TRAY_BANK_CET6, L"英语六级");
+    AppendMenuW(g_hTrayMenu, MF_POPUP, (UINT_PTR)bankMenu, L"切换词库");
+
     AppendMenuW(g_hTrayMenu, MF_STRING, ID_TRAY_SETTINGS, L"设置...");
     AppendMenuW(g_hTrayMenu, MF_STRING, ID_TRAY_IMPORT, L"导入词库...");
     AppendMenuW(g_hTrayMenu, MF_STRING, ID_TRAY_STATS, L"学习统计");
@@ -58,7 +68,8 @@ void UpdateTrayStats(void) {
         if (g_words[i].prog.first_seen > 0) seen_count++;
     }
 
-    _snwprintf(g_nid.szTip, 128, L"桌面单词 - 已学 %d/%d", seen_count, g_word_count);
+    _snwprintf(g_nid.szTip, 128, L"桌面单词 · %s · 已学 %d/%d",
+               WordBankTitle(), seen_count, g_word_count);
     g_nid.uFlags = NIF_TIP;
     Shell_NotifyIconW(NIM_MODIFY, &g_nid);
 }

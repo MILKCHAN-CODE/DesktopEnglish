@@ -352,6 +352,10 @@ static LRESULT CALLBACK WordBankWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
 /* --- Public entry point --- */
 
+void CloseWordManagerDialog(void) {
+    if (g_hWndBank) DestroyWindow(g_hWndBank);
+}
+
 void ShowWordManagerDialog(HWND hwndParent) {
     if (g_hWndBank) {
         SetForegroundWindow(g_hWndBank);
@@ -374,7 +378,9 @@ void ShowWordManagerDialog(HWND hwndParent) {
 
     g_filter_mode = 0;  /* reset to "all" on open */
 
-    g_hWndBank = CreateWindowW(L"DesktopWordBank", L"桌面单词 - 词库管理",
+    wchar_t title[64];
+    _snwprintf(title, 64, L"词库管理 - %s", WordBankTitle());
+    g_hWndBank = CreateWindowW(L"DesktopWordBank", title,
         WS_OVERLAPPEDWINDOW & ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX),
         CW_USEDEFAULT, CW_USEDEFAULT,
         620, 440, hwndParent, NULL, g_hInst, NULL);
